@@ -29,7 +29,7 @@ _CONTRACT = {
     '_job_fallback_chain': 'job cfg',
     '_load_credential_pool': 'runtime job_id',
     '_open_cron_session_db': 'job',
-    '_construct_cron_agent': 'AIAgent job _cfg setup * workdir session_id session_db',
+    '_construct_cron_agent': 'AIAgent job _cfg setup * workdir session_id session_db persistence',
     '_run_agent_with_watchdog': 'agent prompt job job_id job_name task_id cancel_event worker_state',
     '_final_response_from_result': 'result job_id job_name AIAgent',
     '_finalize_cron_session': 'session_db agent job_id job_name cron_session_id workdir',
@@ -158,7 +158,7 @@ def run(job, *, extra_prompt=None, execution_id=None, cancel_event=None, initial
         if db is None:
             raise RuntimeError('durable session store unavailable')
         agent = native._construct_cron_agent(AIAgent, job, config.cfg, setup,
-            workdir=scope.workdir, session_id=session_id, session_db=db)
+            workdir=scope.workdir, session_id=session_id, session_db=db, persistence=db)  # same as native run_job
         result = native._run_agent_with_watchdog(agent, prompt, job, job_id, job_name,
             scope.task_id, cancel_event, worker_state=worker_state)
         response = native._final_response_from_result(result, job_id, job_name, AIAgent)

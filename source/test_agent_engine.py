@@ -133,6 +133,7 @@ class AgentEngineTests(unittest.TestCase):
         if expect_agent:
             self.assertIs(type(agent), AIAgent)  # No replacement constructor or conversation loop.
             self.assertFalse(agent._persist_disabled)
+            self.assertIs(agent.persistence, agent._session_db)  # native run_job passes persistence=session_db
             self.assertIsNone(agent.client)
         else:
             self.assertIsNone(agent)
