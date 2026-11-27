@@ -79,7 +79,7 @@ class ManagerTests(unittest.TestCase):
         from unittest.mock import patch
         tree=ast.parse((SOURCE/'verify_install.py').read_text(encoding='utf-8'))
         function=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='cli')
-        namespace={'os':os,'subprocess':subprocess,'env':{}}
+        namespace={'os':SimpleNamespace(name='nt'),'subprocess':subprocess,'env':{}}  # the guard only exists on Windows; inject it so the test runs on any OS
         exec(compile(ast.Module(body=[function],type_ignores=[]),'verifier-cli','exec'),namespace)
         with patch('subprocess.run',return_value=SimpleNamespace(returncode=0,stdout='{}',stderr='')) as launch:
             with self.assertRaisesRegex(ValueError,'shell metacharacters'): namespace['cli']('unsafe&argument')

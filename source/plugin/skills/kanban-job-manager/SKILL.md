@@ -29,7 +29,7 @@ Inspect the selected existing native cron job and confirm registration authority
   adapter fields; retain subsequent prompt/schedule edits and history. Unregister
   before disabling/uninstalling the plugin; do not delete its local state first.
 
-Requires Windows native process containment in this release. Monitor-mode jobs
+Requires Windows (Job Object) or macOS (owned process group) containment in this release; other OSes fail closed. Monitor-mode jobs
 require a separate native connector. No custom scheduler, UI or auth policy.
 Agent originals call the sibling plugin-local `agent_engine.run` in the owned
 worker, passing the existing gate token as local `execution_id` and optional

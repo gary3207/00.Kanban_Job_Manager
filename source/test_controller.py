@@ -273,6 +273,23 @@ class ControllerTests(unittest.TestCase):
                 if active and self.m.U.alive(active['controller']): psutil.Process(active['controller']['pid']).kill()
                 proc.kill(); proc.wait(timeout=10)
 
+    def test_stop_owned_kills_descendant_missing_from_last_snapshot(self):
+        import subprocess,psutil
+        from hermes_cli.local_runtime.processes import spawn_server
+        code='import subprocess,sys,time; p=subprocess.Popen([sys.executable,"-c","import time; time.sleep(120)"]); print(p.pid,flush=True); time.sleep(120)'
+        proc,scope=spawn_server([sys.executable,'-c',code],owned=True,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+        grandchild=self.m.U.identity(int(proc.stdout.readline()))
+        active=dict(controller=self.m.U.identity(os.getpid()),worker=self.m.U.identity(proc.pid),launcher=self.m.U.identity(proc.pid),children=[])  # grandchild deliberately unrecorded
+        try:
+            self.m.stop_owned(active,scope,proc)
+            deadline=time.monotonic()+5
+            while self.m.U.alive(grandchild) and time.monotonic()<deadline: time.sleep(.025)
+            self.assertFalse(self.m.U.alive(grandchild)); self.assertFalse(self.m.U.alive(active['worker']))
+        finally:
+            for p in psutil.Process(proc.pid).children(recursive=True) if proc.poll() is None else []: p.kill()
+            if proc.poll() is None: proc.kill()
+            proc.stdout.close()
+
     def test_declared_success_does_not_show_completed_before_verification(self):
         self.initialize()
         key=next(iter(self.jobs)); journal=self.m.status(self.state)[key]

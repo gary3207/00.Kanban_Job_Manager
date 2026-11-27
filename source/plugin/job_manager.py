@@ -59,7 +59,7 @@ def wrapper_code(job):
 def register_job(job,board='default',output_root=None,plan=None):
     valid_job_id(job)
     if output_root is not None and not Path(output_root).is_absolute(): raise ValueError('OUTPUT_ROOT_MUST_BE_ABSOLUTE')
-    if os.name!='nt': raise RuntimeError('WINDOWS_CONTAINMENT_REQUIRED')
+    U.require_supported_platform()
     from hermes_constants import get_hermes_home
     from cron.jobs import get_job,update_job,_jobs_lock,_fire_job_lock
     from cron.executions import live_inflight_execution
@@ -524,7 +524,7 @@ def supervise(job,state=None,origin='automatic',fixture=None,timeout=3500):
                 controller=U.identity(os.getpid()),worker=None,output_root=journal['output_root'],name=journal['name'],plan=journal['plan'],origin='manual' if request else origin)
             journal['active']=active; journal['cards'][card_id]['role']='active'
             U.save(state/'journal.json',journal)
-            if os.name!='nt': raise RuntimeError('WINDOWS_CONTAINMENT_REQUIRED')
+            U.require_supported_platform()
             proc=scope=None
             report=dict(outcome='failed',error='WORKER_NO_RESULT',verified=[])
             try:
@@ -538,7 +538,7 @@ def supervise(job,state=None,origin='automatic',fixture=None,timeout=3500):
                 edit_card(conn,journal,active,preparation)
                 command=process_command(journal,'worker',['--run-dir',str(directory)],fixture=fixture)
                 with (directory/'worker-stderr.log').open('wb') as stderr:
-                    proc,scope=spawn_server(command,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=stderr,env=dict(os.environ,SCHEDULED_JOBS_RUN=str(directory)))
+                    proc,scope=spawn_server(command,owned=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=stderr,env=dict(os.environ,SCHEDULED_JOBS_RUN=str(directory)))
                 active['launcher']=U.identity(proc.pid)
                 U.save(state/'journal.json',journal)
                 deadline=time.monotonic()+30

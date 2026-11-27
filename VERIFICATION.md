@@ -40,7 +40,7 @@ This is a source distribution, not a deployment into the working live profile.
   and summaries, and flagged failures explicitly disclose the unavailable outer
   scheduler passthrough. Tests prove no invented retry or scheduling mutation.
 
-Tested host: Windows, Python 3.14.7, Hermes v0.21.7,
+Tested host (Windows baseline): Windows, Python 3.14.7, Hermes v0.21.7,
 source revision `71d34bad1045610252eda02ee79549436896e784`.
 No dependency environment was modified with pip or a custom installer.
 
@@ -70,7 +70,7 @@ fixtures are outside that installation payload.
   `python source/verify_install.py --home NEW_SHORT_DISPOSABLE_HOME --repository gary3207/Hermes_Plugin_00.Kanban_Job_Manager/source/plugin --ref EXACT_40_CHARACTER_COMMIT_SHA`.
   This exercises native private-Git installation, enablement, CLI discovery,
   zero-job status, validation and Doctor. Same-host isolation is not a fresh OS.
-- Execution is Windows-only. The inherited controller ceiling is 3500 seconds;
+- Execution is supported on Windows and macOS only. The inherited controller ceiling is 3500 seconds;
   the native outer script deadline can be shorter. No global timeout is widened.
 - Monitor-mode jobs require a separate connector. PLAUD-specific imports require
   their separately installed engine/connector; neither their job nor engine is shipped.
@@ -88,3 +88,21 @@ fixtures are outside that installation payload.
   execution, Desktop drag/download/preview/folder-click behavior are unverified.
 - Disposable test homes and private logs remain outside the publication allowlist;
   do not publish them.
+
+## macOS port (Apple silicon, Python 3.14.9, Hermes v0.23.4)
+
+- Offline suite with the Hermes dependency-environment interpreter: **54 tests OK**
+  (53 existing + 1 new). Baseline before the port: 44 errors + 2 failures.
+- Root cause of the one real Mac-only defect: `spawn_server(...)` was called without
+  `owned=True`, so on POSIX the worker had no process group and no owner-death supervision;
+  a killed controller left the worker and its child running. Windows never showed it because
+  its Job Object ignores that argument. Fixed; `test_real_controller_crash_*` now passes.
+- `stop_owned` now also stops the whole owned process group on POSIX
+  (`stop_owned_group_survivors`); `test_stop_owned_kills_descendant_missing_from_last_snapshot`
+  fails without it (RED observed) and passes with it.
+- `python source/verify_install.py --home NEW_HOME` (local payload): validate OK, Doctor PASS,
+  1 tool / 1 hook, no job or card created.
+- NOT verified on macOS: a real cron job registered and run through Ready, Blocked-cancel and
+  recovery against the live Gateway; Linux; Hermes versions other than v0.23.4.
+- `hermes plugins validate` on v0.23.4 reports a warning for private core attribute access
+  (`agent_engine.py:151 native._load_prefill_messages`); this code predates the port.

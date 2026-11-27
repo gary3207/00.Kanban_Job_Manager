@@ -25,8 +25,11 @@ account data or machine-specific output paths are included.
 ## Install after publication
 
 Requires an existing Hermes installation with native cron/Kanban and plugin
-CLI/Skill registration. This release executes jobs only on **Windows**; other
-platforms may load its guidance but registration fails closed. The tested runtime
+CLI/Skill registration. This release executes jobs on **Windows** (Job Object containment)
+and **macOS** (Core owned process-group containment via `spawn_server(owned=True)`). The
+platform is detected when a job is registered and again before each run; any other OS may
+load the guidance but fails closed with `UNSUPPORTED_PLATFORM:<sys.platform>`. Nothing is
+detected at `plugins install` time because Hermes runs no install-time code. The tested runtime
 is the local October 2026 Hermes source installation. Native private APIs used
 for attachment transactions and process containment, and the direct Agent engine's
 runtime helpers, require compatibility checks after future Hermes Updates. A
@@ -153,7 +156,9 @@ python source/verify_install.py --home NEW_SHORT_DISPOSABLE_HOME
 ```
 
 Use an already installed Hermes launcher on PATH; the runner discovers its
-runtime/dependency facts instead of installing dependencies. On Windows choose
+runtime/dependency facts instead of installing dependencies. On macOS run it with the
+Hermes dependency-environment interpreter (its `venv/bin/python`), not the system
+`python3`: the PM store Python refuses to boot without a committed environment. On Windows choose
 `KANBAN_TEST_WORK` as an explicitly owned **short project source/test-work path**
 if the checkout is deep. Native fresh-home bootstrap can otherwise exceed the
 Windows path ceiling before the plugin runs. Tests and local verifier never

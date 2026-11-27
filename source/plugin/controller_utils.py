@@ -4,9 +4,15 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import time
 from typing import Any
+
+def require_supported_platform():
+    # shortcut: Windows (Job Object) and macOS (process group) are the only verified containments; add Linux after testing it.
+    if sys.platform not in ('win32', 'darwin'): raise RuntimeError(f'UNSUPPORTED_PLATFORM:{sys.platform}')
+
 
 def format_duration(seconds):
     minutes, milliseconds = divmod(max(0, round(seconds * 1000)), 60000)
@@ -116,7 +122,12 @@ def stop_owned(active, scope=None, proc=None):
     known = [f for f in [active.get('worker'),active.get('launcher')]+active.get('children',[]) if f]
     if scope: scope.close()
     else:
-        # Recovery: Windows job already died with controller; fingerprint checks fence fallback.
+        # POSIX: spawn_owned made the worker a group leader; stop the whole group (descendants born after
+        # the last snapshot too) and release it. Core only signals groups this process registered.
+        if proc is not None and os.name == 'posix':
+            from hermes_cli.process_identity import stop_owned_group_survivors
+            stop_owned_group_survivors(proc.pid, proc=proc, grace=0)
+        # Recovery: the owner-death supervisor/Windows job already died with the controller; fingerprint checks fence fallback.
         for f in reversed(known):
             if alive(f): psutil.Process(f['pid']).kill()
     if proc: proc.wait(timeout=10)
