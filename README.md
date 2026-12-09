@@ -73,6 +73,10 @@ Registration does not pause jobs or alter their next occurrence. Completed
 repeat registration is idempotent; changed board/output/stage metadata is refused
 rather than silently applied. Unregister/re-register explicitly to change it.
 
+실패 카드는 마지막으로 보고된 단계, 한 줄 원인, 다음 조치와 원본 로그 위치를 표시합니다.
+스크립트는 실패 시 stdout의 별도 줄에 `[JOB_CAUSE] 원인`, `[JOB_NEXT] 다음 조치`를
+출력할 수 있습니다. 여러 줄의 진단은 원본 로그에 남기고 카드에 복제하지 않습니다.
+
 Agent originals instead call the sibling plugin-local `agent_engine.run` directly
 inside that same owned worker, with optional reporting guidance and the existing
 gate token as local `execution_id`. Its `(success, output, final_response, error)`

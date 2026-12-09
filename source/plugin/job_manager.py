@@ -279,16 +279,29 @@ def artifact_bytes(artifact):
     return data
 
 
+def failure_details(report):
+    error=safe_error(report.get('error') or '실행 오류')
+    lines=error.splitlines()
+    def field(marker,default):
+        return next((line[len(marker):].strip() for line in lines if line.startswith(marker) and line[len(marker):].strip()),default)[:240]
+    return (field('[JOB_CAUSE] ',lines[0] if lines else '실행 오류'),
+            field('[JOB_NEXT] ','원본 로그에서 실제 오류와 발송·외부 저장 여부를 확인하세요. 중복 위험이 없을 때만 새 실행 대기 카드로 재실행하세요.'))
+
+
 def body(active,report):
     names=stages(active); phase=report.get('phase',1)
-    lines=[f"**{report.get('outcome','실행 중')} · {phase}/{len(names)}: {names[phase-1]}**",
+    outcome=report.get('outcome')
+    lines=[f"**{('실패' if outcome=='failed' else outcome or '실행 중')} · {phase}/{len(names)}: {names[phase-1]}**",
            f"시작: {U.display(active['started'])}"]
     child=report.get('subphase')
     where=f"{phase}-{child} {substages(active)[phase-1][child-1]}" if child else f"{phase}단계 {names[phase-1]}"
-    outcome=report.get('outcome')
     lines.append(f"진행: 전체 {len(names)}단계 모두 완료" if outcome=='success' else
         f"진행: {where} 단계에서 {'실패' if outcome=='failed' else '취소'} (전체 {len(names)}단계)" if outcome else
         f"진행: {phase-1}단계까지 완료 · 현재 {where} 진행 중 (전체 {len(names)}단계)")
+    if outcome=='failed':
+        import re
+        cause,next_step=(re.sub(r'([\\`*_{}\[\]<>|])',r'\\\1',value) for value in failure_details(report))
+        lines.extend((f'**원인:** {cause}',f'**다음 조치:** {next_step}'))
     if report.get('ended'): lines.append(f"종료: {U.display(report['ended'])} · 총 소요: {U.format_duration(report['seconds'])}")
     stopped={'failed':'실패','cancelled':'취소'}.get(outcome)
     def state(intervals,number,sub=0):
@@ -307,6 +320,10 @@ def body(active,report):
             duration=('진행 중' if any(not c.get('ended') for c in intervals) else U.format_duration(sum(c['seconds'] for c in intervals))) if intervals else '-'
             rows.append(f"| {number}-{sub}. {label} | {state(intervals,number,sub)} | {duration} |")
     lines.append('\n'.join(rows))
+    if outcome=='failed':
+        log=Path(active['directory'])/'native-output.md'
+        lines.append(f"**원본 로그:** `{log if log.is_file() else log.parent}`")
+        return '\n\n'.join(lines)
     lines.append('하위 단계 시간은 실제 보고 전환 구간(재방문 시 누적). 상위 시간에 포함되며 합산하지 않음. 미보고는 미실행을 뜻하지 않음.')
     if report.get('final_response'): lines.append('Native result:\n'+safe_error(report['final_response']))
     if report.get('error'): lines.append('실패 원인: '+safe_error(report['error']))
@@ -427,10 +444,10 @@ def finish(conn,state,journal,active,report):
                         except OSError: pass
                 if active_card(conn,current,active):
                     report.update(outcome='failed',error=safe_error(exc),verified=[])
-                    db.block_task(conn,card.id,reason=report['error'],kind='transient',expected_run_id=active['run'])
+                    db.block_task(conn,card.id,reason=failure_details(report)[0],kind='transient',expected_run_id=active['run'])
                 else: report.update(outcome='cancelled',error='ATTACHMENT_CLAIM_LOST',verified=[])
         else:
-            if not db.block_task(conn,card.id,reason=safe_error(report.get('error') or report['outcome']),kind='transient',expected_run_id=active['run']):
+            if not db.block_task(conn,card.id,reason=(failure_details(report)[0] if report['outcome']=='failed' else safe_error(report.get('error') or report['outcome'])),kind='transient',expected_run_id=active['run']):
                 report.update(outcome='cancelled',error='FINAL_CLAIM_LOST',verified=[])
         if not already_completed: edit_card(conn,current,active,report,terminal=True)
         report['native_finalized']=bool(db.get_task(conn,active['task']))
@@ -625,7 +642,9 @@ def worker(run_dir,runner=None):
             final_response=response or '')
         (run_dir/'native-output.md').write_text(output or '',encoding='utf-8')
         if not progress.get('outcome'):
-            report_progress(run_dir,gate['token'],len(stages(gate)),outcome=report['outcome'],error=report['error'],artifacts=progress.get('artifacts',[]))
+            phase=progress.get('phase',1) if failed else len(stages(gate))
+            report_progress(run_dir,gate['token'],phase,subphase=progress.get('subphase') if failed else None,
+                outcome=report['outcome'],error=report['error'],artifacts=progress.get('artifacts',[]))
     except Exception as exc:
         U.diagnostic(run_dir,'native-job',exc)
         report=dict(outcome='failed',error=safe_error(exc),native_success=False,final_response='')

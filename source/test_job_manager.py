@@ -276,6 +276,41 @@ class ManagerTests(unittest.TestCase):
         self.assertIn('Native script route unchanged',(run/'native-output.md').read_text())
         self.assertEqual(get_job(original['id']),registered)
 
+    def test_failed_script_keeps_last_stage_and_compact_card_with_next_step(self):
+        import sys
+        import time
+        from cron.jobs import create_job
+        from cron.scheduler import run_job
+        from hermes_cli import kanban_db as db
+        from hermes_cli.kanban_db_connect import connect_closing
+        plan=[{'name':'수집','children':['Aside 준비']},{'name':'발송','children':['메일']}]
+        scripts=self.home/'scripts'; scripts.mkdir(exist_ok=True)
+        raw='Repeated diagnostic line\n'*4
+        output='[JOB_CAUSE] Aside 연결 끊김\n[JOB_NEXT] Mac에서 Aside를 여세요.\n'+raw
+        (scripts/'synthetic-failure.py').write_text(f'print({output!r})\nraise SystemExit(1)\n',encoding='utf-8')
+        original=create_job(None,'0 10 * * *',script='synthetic-failure.py',no_agent=True,deliver='local',interpreter=sys.executable)
+        run,gate=self._claim_worker_run(original,plan)
+        gate['started_clock']=time.monotonic()
+        def runner(job,**kwargs):
+            self.m.report_progress(run,gate['token'],1,subphase=1)
+            return run_job(job,**kwargs)
+        result=self.m.worker(run,runner=runner)
+        self.assertIn('Script exited with code 1',result.get('error',''))
+        progress=self.m.U.read(run/'progress.json')
+        self.assertEqual((progress.get('phase'),progress.get('subphase')),(1,1))
+        self.assertIn(raw,(run/'native-output.md').read_text())
+        with connect_closing(board='default') as conn:
+            self.m.finish(conn,run.parent.parent,self.m.U.read(run.parent.parent/'journal.json'),gate,result)
+            card=db.get_task(conn,gate['task'])
+            assert card is not None and card.body is not None
+            self.assertEqual(card.status,'blocked')
+            self.assertIn('1-1 Aside 준비',card.body)
+            self.assertIn('Aside 연결 끊김',card.body)
+            self.assertIn('Mac에서 Aside를 여세요.',card.body)
+            self.assertNotIn('Repeated diagnostic line',card.body)
+            summary=conn.execute('SELECT summary FROM task_runs WHERE id=?',(gate['run'],)).fetchone()[0]
+            self.assertEqual(summary,'Aside 연결 끊김')
+
     def test_agent_retains_post_registration_prompt_model_and_tool_policy_edits(self):
         from cron.jobs import update_job
         from hermes_cli.kanban_db_connect import connect_closing
