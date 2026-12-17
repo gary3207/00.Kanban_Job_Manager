@@ -476,6 +476,62 @@ class ManagerTests(unittest.TestCase):
             self.assertIsNotNone(db.get_task(conn,wait))
             self.assertEqual(db.get_task(conn,wait).status,'archived')
 
+    def test_paused_manual_worker_refuses_external_delivery_edit(self):
+        from unittest.mock import Mock
+        from cron.jobs import create_job, pause_job, update_job
+        scripts=self.home/'scripts'; scripts.mkdir()
+        (scripts/'synthetic.py').write_text("print('do not run')\n")
+        original=create_job(None,'0 9 * * *',script='synthetic.py',no_agent=True,deliver='local')
+        run,gate=self._claim_worker_run(original)
+        self.m.U.save(run/'gate.json',dict(gate,paused_manual=True))
+        pause_job(original['id'])
+        update_job(original['id'],{'failure_deliver':'telegram'})
+        runner=Mock()
+        report=self.m.worker(run,runner=runner)
+        self.assertEqual(report['error'],'PAUSED_MANUAL_SETTINGS_CHANGED')
+        runner.assert_not_called()
+
+    def test_paused_script_ready_executes_and_remains_paused(self):
+        from cron.jobs import create_job, get_job, get_cron_output_dir, pause_job
+        from cron.executions import list_executions
+        from hermes_cli import kanban_db as db
+        from hermes_cli.kanban_db_connect import connect_closing
+        import subprocess
+        from hermes_cli._launchers import runtime_command
+        scripts=self.home/'scripts'; scripts.mkdir()
+        (scripts/'synthetic.py').write_text("print('paused synthetic result')\n")
+        job=create_job(None,'0 9 * * *',name='Paused script',script='synthetic.py',no_agent=True,deliver='local')
+        wait=self.m.register_job(job['id'])
+        pause_job(job['id'],reason='manual only')
+        with connect_closing(board='default') as conn: db.unblock_task(conn,wait)
+        prepared=subprocess.run(runtime_command(Path(self.m.status()[job['id']]['runtime']),['plugins','list','--plain','--no-bundled'],home=self.home),capture_output=True,text=True,timeout=180)
+        self.assertEqual(prepared.returncode,0,prepared.stderr)
+        self.m.dispatch_hook(board='default',launcher=lambda *args:None)
+        token=self.m.status()[job['id']]['request']['token']
+        with self.assertRaisesRegex(RuntimeError,'MANUAL_INTENT_LOST'):
+            self.m.supervise(job['id'],origin='manual',manual_token='old-token')
+        import json
+        command=self.m.process_command(self.m.status()[job['id']],'manual',['--job',job['id'],'--token',token])
+        fired=subprocess.run(command,capture_output=True,text=True,timeout=180)
+        self.assertEqual(fired.returncode,0,fired.stdout+fired.stderr)
+        result=json.loads(fired.stdout.splitlines()[-1])
+        self.assertTrue(result['success'],result)
+        current=get_job(job['id'])
+        assert current
+        self.assertEqual((current['enabled'],current['state'],current['next_run_at']),(False,'paused',job['next_run_at']))
+        self.assertEqual(list_executions(job_id=job['id']),[])
+        self.assertFalse((get_cron_output_dir()/job['id']).exists())
+        logs=list((self.m.private_state()/job['id']/'runs').glob('*/native-output.md'))
+        self.assertEqual(len(logs),1)
+        self.assertIn('paused synthetic result',logs[0].read_text(encoding='utf-8'))
+        with connect_closing(board='default') as conn:
+            completed=db.get_task(conn,wait)
+            next_card=db.get_task(conn,self.m.status()[job['id']]['waiting'])
+            assert completed and next_card
+            self.assertEqual(completed.status,'done')
+            self.assertEqual(next_card.status,'scheduled')
+            self.assertIn('수동 실행',next_card.title)
+
     def test_native_script_manual_fire_preserves_schedule_and_publishes_no_artifact_success(self):
         from cron.jobs import create_job, get_job, get_cron_output_dir
         from cron.executions import list_executions

@@ -128,10 +128,32 @@ def owned(card,journal):
     return bool(info and card.created_by==CREATOR and card.tenant==TENANT and card.assignee==ASSIGNEE and card.idempotency_key==info['key'])
 
 
+def paused_local_script(job, original):
+    from cron.scheduler_delivery import _delivery_lane_value,_normalize_deliver_value
+    # Same lane resolution as native delivery, so ['local'] and an unset failure lane count as local.
+    local=all(_normalize_deliver_value(_delivery_lane_value(job,for_failure=f))=='local' for f in (False,True))
+    return bool(job.get('state')=='paused' and not job.get('enabled',True)
+        and original.get('script') and original.get('no_agent') and local)
+
+
+def native_claim_live(job_id,job):
+    from cron.jobs import FIRE_CLAIM_TTL_SECONDS,_claim_is_live,_hermes_now,_oneshot_run_claim_ttl_seconds
+    from cron.executions import cancellable_execution
+    now=_hermes_now()
+    # Hermes' own liveness test: expired or dead-owner claims do not block a manual run.
+    return (_claim_is_live(job.get('fire_claim'),now,FIRE_CLAIM_TTL_SECONDS)
+        or _claim_is_live(job.get('run_claim'),now,_oneshot_run_claim_ttl_seconds())
+        or bool(cancellable_execution(job_id)))
+
+
 def wait_text(journal):
     from datetime import datetime
     from cron.jobs import get_job
-    raw=(get_job(journal['job']) or {}).get('next_run_at')
+    job_record=get_job(journal['job']) or {}
+    if paused_local_script(job_record,journal['original']):
+        return (f"[실행 대기] {journal['name']} · 수동 실행",
+            '자동 실행 정지 · 이 카드를 Ready로 이동하면 수동 실행합니다. 완료한 외부 쓰기는 취소 시 보존, 진행 중 쓰기 결과는 확인 필요.')
+    raw=job_record.get('next_run_at')
     if raw:
         at=datetime.fromisoformat(raw).astimezone()
         day='월화수목금토일'[at.weekday()]
@@ -152,6 +174,8 @@ def ensure_wait(conn,state,journal):
                 conn.execute('UPDATE tasks SET title=?,body=? WHERE id=?',(title,text,card.id))
                 db._append_event(conn,card.id,'edited',{'fields':['title','body'],'actor':CREATOR})
         return card.id
+    if (journal.get('request') or {}).get('task')==journal.get('waiting'):
+        journal.pop('request',None)
     key=journal.setdefault('pending_wait_key',journal['job']+':wait:'+uuid.uuid4().hex)
     U.save(state/'journal.json',journal)
     # Core only creates running/blocked; blocked records a 'blocked' event that Desktop toasts as
@@ -491,7 +515,7 @@ def await_gate(run_dir):
     raise RuntimeError('STARTUP_GATE_TIMEOUT')
 
 
-def supervise(job,state=None,origin='automatic',fixture=None,timeout=3500):
+def supervise(job,state=None,origin='automatic',fixture=None,timeout=3500,manual_token=None):
     import subprocess
     from hermes_cli import kanban_db as db
     from hermes_cli.kanban_db_connect import connect_closing
@@ -519,6 +543,7 @@ def supervise(job,state=None,origin='automatic',fixture=None,timeout=3500):
                     if card.worker_pid: raise RuntimeError('RECOVERY_WORKER_IDENTITY_MISSING')
                     if not db.block_task(conn,card.id,reason='SUPERVISOR_LOST_BEFORE_SPAWN',kind='transient',expected_run_id=card.current_run_id): raise RuntimeError('RECOVERY_CLAIM_LOST')
                     journal['cards'][card.id].update(role='history',outcome='cancelled')
+                    if (journal.get('request') or {}).get('task')==card.id: journal.pop('request',None)
                     journal['waiting']=None
                 U.save(state/'journal.json',journal)
                 ensure_wait(conn,state,journal)
@@ -530,6 +555,7 @@ def supervise(job,state=None,origin='automatic',fixture=None,timeout=3500):
             card=db.get_task(conn,card_id)
             if not owned(card,journal) or journal['cards'][card_id]['role']!='wait': raise RuntimeError('WAIT_OWNERSHIP_LOST')
             request=journal.get('request')
+            if manual_token is not None and (not request or request['token']!=manual_token): raise RuntimeError('MANUAL_INTENT_LOST')
             if request and (request['task']!=card_id or request['key']!=card.idempotency_key): raise RuntimeError('MANUAL_REQUEST_LOST')
             if card.status=='scheduled' and origin=='automatic' and not request: db.unblock_task(conn,card_id)
             if card.status=='todo': db.recompute_ready(conn)
@@ -539,6 +565,7 @@ def supervise(job,state=None,origin='automatic',fixture=None,timeout=3500):
             active=dict(job=job,board=journal['board'],task=card_id,run=claimed.current_run_id,token=token,
                 started=U.now(),started_epoch=time.time(),started_clock=time.monotonic(),directory=str(directory),
                 controller=U.identity(os.getpid()),worker=None,output_root=journal['output_root'],name=journal['name'],plan=journal['plan'],origin='manual' if request else origin)
+            if manual_token is not None: active['paused_manual']=True
             journal['active']=active; journal['cards'][card_id]['role']='active'
             U.save(state/'journal.json',journal)
             U.require_supported_platform()
@@ -627,6 +654,7 @@ def worker(run_dir,runner=None):
             from cron.jobs import get_job
             current=get_job(gate['job'])
             if not current or current.get('script')!=f"kanban-managed-{gate['job']}.py" or not current.get('no_agent') or current.get('interpreter') is not None: raise RuntimeError('ADAPTER_FIELDS_CHANGED')
+            if gate.get('paused_manual') and not paused_local_script(current,journal['original']): raise RuntimeError('PAUSED_MANUAL_SETTINGS_CHANGED')
             original=dict(journal['original'],**{k:v for k,v in current.items() if k not in ('script','no_agent','interpreter')})
             if runner or original.get('no_agent'):
                 success,output,response,error=(runner or run_job)(original,extra_prompt=extra)
@@ -738,9 +766,26 @@ def manual(job,token,state=None,executor=None):
         if str(exc)!='JOB_BUSY': raise
         return dict(claimed=False,success=False,error='MANUAL_DEFERRED_TO_SUPERVISOR')
     from tools.cronjob_tools import execute_job_for_event
-    executor_exception=False
+    from cron.jobs import get_job
+    executor_exception=contention=False
     try:
-        result=(executor or execute_job_for_event)(job)
+        if executor is None and paused_local_script(get_job(job) or {},journal['original']):
+            from cron.jobs import _fire_job_lock
+            with _fire_job_lock(job) as fenced:
+                current=get_job(job) or {}
+                contention=not fenced or native_claim_live(job,current)
+                if not contention:
+                    if not paused_local_script(current,journal['original']): raise RuntimeError('PAUSED_MANUAL_SETTINGS_CHANGED')
+                    try:
+                        report=supervise(job,state=state,origin='manual',manual_token=token)
+                    except RuntimeError as exc:
+                        if str(exc)!='JOB_BUSY': raise
+                        contention=True
+                    else:
+                        return dict(claimed=True,success=report.get('outcome')=='success',error=report.get('error'))
+            result=dict(claimed=False,success=False,error='NATIVE_INFLIGHT_CONTENTION')
+        else:
+            result=(executor or execute_job_for_event)(job)
     except Exception as exc:
         executor_exception=True
         result=dict(claimed=False,success=False,error=type(exc).__name__+': '+safe_error(exc))
@@ -757,7 +802,7 @@ def manual(job,token,state=None,executor=None):
                         journal.pop('request',None); U.save(directory/'journal.json',journal)
                         return result
                     from cron.executions import live_inflight_execution
-                    if not executor_exception and live_inflight_execution(job):
+                    if contention or (not executor_exception and live_inflight_execution(job)):
                         # ponytail: three attempts, five-second cooldown; durable intent, no retry worker.
                         if request['attempts']<3:
                             request.update(retry_after=time.time()+5,launcher=None)

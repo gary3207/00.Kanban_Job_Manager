@@ -15,16 +15,18 @@ Inspect the selected existing native cron job and confirm registration authority
   `--stages-json LOCAL_JSON_FILE` supplies a list of `{name, children}` stage objects.
   Stage reports are presentation, not additional work or completion requirements.
 - Start only the current `[실행 대기]` Scheduled card by moving it to Ready.
-  The Scheduled card shows the next cron time for display only; it has no timer itself and cron keeps scheduling.
+  The Scheduled card has no timer itself. Enabled jobs keep their native cron schedule.
+  Paused local script-only jobs can run from Ready without resuming cron. These runs
+  record Kanban history and a local run log, not native cron executions or `cron/output`.
 - `hermes kanban-jobs dispatch --board BOARD_SLUG` reconciles registered jobs on that
   board; it can start every explicitly Ready registration there. Do not use it as
   a read-only status command. Normally the native dispatcher calls the hook.
 - Move Running to Blocked or delete it to request cancellation. Await process exit
   and one next Scheduled card. Cancellation does not roll back completed writes;
   interrupted external writes may require reconciliation. Preserve history.
-- Results use native cron output and native Kanban history/attachments. No file is
-  required for a legitimate successful no-artifact execution. Only explicitly
-  reported current-run files within the configured root are attached.
+- Results use native Kanban history/attachments and a local run log. Native fires also
+  use native cron output. No file is required for a legitimate successful no-artifact
+  execution. Only explicitly reported current-run files within the configured root are attached.
 - `hermes kanban-jobs unregister --job JOB_ID`: only while idle. Restore original
   adapter fields; retain subsequent prompt/schedule edits and history. Unregister
   before disabling/uninstalling the plugin; do not delete its local state first.

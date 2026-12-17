@@ -32,6 +32,69 @@ class ControllerTests(unittest.TestCase):
         from hermes_cli.observability.relay_shared_metrics import shutdown_runtimes
         shutdown_runtimes()
 
+    def test_paused_wait_card_shows_manual_only(self):
+        from cron.jobs import pause_job
+        self.initialize()
+        key=next(iter(self.jobs))
+        pause_job(key, reason='manual only')
+        journal=self.m.status(self.state)[key]
+        journal['original'].update(no_agent=True,script='synthetic.py')
+        title, text=self.m.wait_text(journal)
+        self.assertIn('수동 실행', title)
+        self.assertIn('자동 실행 정지', text)
+        self.assertNotIn('시작 예정', title)
+
+    def test_paused_local_list_delivery_ignores_expired_native_claim(self):
+        from unittest.mock import patch
+        from cron.jobs import pause_job, update_job
+        key=next(iter(self.jobs))
+        (self.home/'scripts').mkdir()
+        (self.home/'scripts'/'synthetic.py').write_text("print('ok')\n")
+        update_job(key, {'no_agent':True, 'script':'synthetic.py', 'deliver':['local']})
+        self.initialize()
+        pause_job(key, reason='manual only')
+        update_job(key, {'fire_claim':{'at':'2000-01-01T00:00:00+00:00','by':'expired-owner'}})
+        journal=self.m.status(self.state)[key]
+        self.assertIn('수동 실행',self.m.wait_text(journal)[0])
+        with connect_closing(board='default') as conn:
+            db.unblock_task(conn,journal['waiting'])
+        self.m.dispatch_hook(board='default',state=self.state,launcher=lambda *args:None)
+        token=self.m.status(self.state)[key]['request']['token']
+        with patch.object(self.m,'supervise',return_value={'outcome':'success'}) as run:
+            result=self.m.manual(key,token,state=self.state)
+        self.assertTrue(result['success'],result)
+        run.assert_called_once_with(key,state=self.state,origin='manual',manual_token=token)
+
+    def test_paused_local_script_waits_for_native_claim_without_consuming_ready(self):
+        from unittest.mock import patch
+        from cron.jobs import claim_job_for_fire, pause_job, get_job, update_job
+        key=next(iter(self.jobs))
+        (self.home/'scripts').mkdir()
+        (self.home/'scripts'/'synthetic.py').write_text("print('ok')\n")
+        update_job(key, {'no_agent':True, 'script':'synthetic.py'})
+        self.initialize()
+        self.assertTrue(claim_job_for_fire(key,manual=True))
+        pause_job(key, reason='manual only')
+        journal=self.m.status(self.state)[key]
+        with connect_closing(board='default') as conn:
+            db.unblock_task(conn,journal['waiting'])
+        self.m.dispatch_hook(board='default',state=self.state,launcher=lambda *args:None)
+        token=self.m.status(self.state)[key]['request']['token']
+        with patch.object(self.m,'supervise') as run, patch('tools.cronjob_tools.execute_job_for_event') as native:
+            result=self.m.manual(key,token,state=self.state)
+        self.assertEqual(result['error'],'NATIVE_INFLIGHT_CONTENTION')
+        run.assert_not_called()
+        native.assert_not_called()
+        current=get_job(key)
+        assert current
+        self.assertFalse(current['enabled'])
+        self.assertTrue(current['fire_claim'])
+        with connect_closing(board='default') as conn:
+            card=db.get_task(conn,journal['waiting'])
+            assert card
+            self.assertEqual(card.status,'ready')
+        self.assertGreater(self.m.status(self.state)[key]['request']['retry_after'],time.time())
+
     def test_display_time_is_local_korean_12_hour(self):
         from datetime import datetime
         local=lambda h:datetime(2026,10,17,h,5,9).astimezone().isoformat()
@@ -138,8 +201,12 @@ class ControllerTests(unittest.TestCase):
         key=next(iter(self.jobs)); journal=self.m.status(self.state)[key]
         with connect_closing(board='default') as conn:
             db.unblock_task(conn,journal['waiting']); claimed=db.claim_task(conn,journal['waiting'])
+        assert claimed
+        journal['request']=dict(task=claimed.id,token='old-token',key=claimed.idempotency_key)
+        self.m.U.save(self.state/key/'journal.json',journal)
         result=self.m.supervise(key,state=self.state,origin='recovery',fixture=str(ROOT/'fixture.py'))
         self.assertEqual(result['outcome'],'cancelled')
+        self.assertNotIn('request',self.m.status(self.state)[key])
         with connect_closing(board='default') as conn:
             self.assertEqual(db.get_task(conn,claimed.id).status,'blocked')
             self.assertEqual(conn.execute('SELECT count(*) FROM task_runs').fetchone()[0],1)

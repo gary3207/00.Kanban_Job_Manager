@@ -1,6 +1,32 @@
-# Verification handoff
+# Verification / 검증 기록
 
-This is a source distribution, not a deployment into the working live profile.
+[English guide](README.md) · [한국어 사용 안내](README.ko.md)
+
+## Manual-only runs / 수동 전용 실행 — 2026-12-17
+
+**한국어.** macOS에서 합성 스크립트를 Ready로 시작해 완료 카드와 다음 Scheduled 카드가 생기고, cron 일시정지와 기존 일정이 유지되는 것을 확인했습니다. 실행 로그는 Kanban에 남았고 cron 실행 이력에는 추가되지 않았습니다. 전체 오프라인 테스트는 60개 중 49개 통과했으며, 통과하지 못한 11개는 변경 전 커밋에서도 동일하게 재현되었습니다. 임시 홈에서 플러그인 검증과 Doctor를 통과했으나 내부 API 사용 경고가 있어 Hermes 업데이트 후 재검증이 필요합니다. 실제 운영 중인 일시정지 스크립트 작업 1건도 macOS에서 Ready로 시작해 성공했고, cron은 일시정지 상태를 유지했으며 다음 대기 카드가 생성되었습니다. Windows의 새 수동 경로는 검증하지 않았습니다.
+
+**English.** A synthetic script on macOS ran from Ready, completed its card,
+created the next Scheduled card, and left cron paused and the next occurrence
+unchanged. Output was retained in the private Kanban run log without adding a
+native cron execution. Tests also cover live and expired native claims,
+list-form local delivery, stale card request tokens, recovery before worker
+startup, and changed delivery settings.
+
+`python source/run_tests.py` on macOS (Python 3.14.9, Hermes v1.0.6) ran 60 tests:
+49 passed; the same 1 failure and 10 errors also occurred in the unmodified `3a77c42`
+baseline (44/55 passed). The existing suite issues were disposable-home runtime
+bootstrap, an MCP import, and a legacy interpreter path. One live, paused
+production script job was also started from Ready on macOS: it succeeded, cron
+stayed paused, and the next waiting card was created. No Desktop automation or
+Windows manual-only run was exercised. The local payload
+passed native validation and Doctor in a disposable home. Validation warned about
+private Core APIs, so compatibility should be rechecked after Hermes updates.
+
+## Earlier verification
+
+The sections below describe prior verification runs, not a deployment into a
+working live profile or the result of the current test run.
 
 ## Executed
 
@@ -59,16 +85,16 @@ fixtures are outside that installation payload.
 - First publication commit `3209844ca593545a779b98e111529fd98a5291f4` was actually
   installed from the private Git repository with the native pinned installer in
   a disposable home. Install/enable/list/status/validation/Doctor exited zero;
-  native status/list were `{}`. All five installed production files matched the
+  native status/list were `{}`. The installed production files matched the
   published bytes, fresh native qualified Skill lookup passed, and no jobs,
-  registrations or Kanban data were created. Later documentation-only changes
-  do not change that tested payload; pin an actual published commit when installing.
+  registrations or Kanban data were created. This verifies the pinned historical
+  payload, not later changes.
 
 - No live-profile installation, business run or account/import verification is
   part of source publication. Only the explicit README allowlist is published.
 - Verify the published immutable Git ref in a disposable home using:
-  `python source/verify_install.py --home NEW_SHORT_DISPOSABLE_HOME --repository gary3207/Hermes_Plugin_00.Kanban_Job_Manager/source/plugin --ref EXACT_40_CHARACTER_COMMIT_SHA`.
-  This exercises native private-Git installation, enablement, CLI discovery,
+  `python source/verify_install.py --home NEW_SHORT_DISPOSABLE_HOME --repository gary3207/00.Kanban_Job_Manager/source/plugin --ref EXACT_40_CHARACTER_COMMIT_SHA`.
+  This exercises native pinned Git installation, enablement, CLI discovery,
   zero-job status, validation and Doctor. Same-host isolation is not a fresh OS.
 - Execution is supported on Windows and macOS only. The inherited controller ceiling is 3500 seconds;
   the native outer script deadline can be shorter. No global timeout is widened.

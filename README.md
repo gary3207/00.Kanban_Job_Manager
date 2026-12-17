@@ -1,28 +1,21 @@
 # Hermes Kanban Job Manager
 
-## 새 환경에서 Agent에게 요청하기
+[English](README.md) · [한국어](README.ko.md) · [Verification / 검증 기록](VERIFICATION.md)
 
-> 공개 저장소 `gary3207/Hermes_Plugin_00.Kanban_Job_Manager`의 README에 따라
-> 현재 Profile에 Kanban Job Manager를 설치해줘. 현재 Job 정의는 이 저장소에 없다.
-> 기존 Job·카드·인증 설정은 보존하고, 설치만으로 Job을 등록하거나 실행하지 마.
-> 설치 후에는 연결 가능한 기존 Job을 보여주고, 내가 지정한 Job만 연결해줘.
-
-Hermes 설치가 필요합니다. 아래
-`EXACT_40_CHARACTER_COMMIT_SHA`는 저장소의 실제 커밋으로 대체합니다. 설치 후
-카드 관리는 기존 Kanban 화면을 사용합니다. PLAUD 업무 엔진·전용 연결은
-별도 설치 대상이며, 이 저장소는 현재 PLAUD Job을 복원하지 않습니다.
-
-A **job-free operating plugin**: native Scheduled waiting cards, manual Ready
-starts, existing cron scheduling, native run history/results/attachments, and
-contained cancellation. Reuses the maintained scheduled adapter/controller;
-no replacement scheduler, UI, importer, business policy or dependency installer.
+Manage existing Hermes cron jobs from the native Kanban board. Each registered
+job has a Scheduled waiting card. Move it to Ready to run it on demand, or keep
+native cron enabled for automatic runs. The plugin reuses the existing scheduler
+and UI; it ships no jobs, importer, or business logic.
 
 The installable directory is **`source/plugin`**. The rest of `source/` contains
 only synthetic offline tests and verification tools, not installation payload.
 No current job definitions, prompts, schedules, cards, history, credentials,
 account data or machine-specific output paths are included.
 
-## Install after publication
+## Install
+
+Replace `EXACT_40_CHARACTER_COMMIT_SHA` with a published commit SHA from this
+repository. Run these commands in the Hermes profile that will manage the jobs.
 
 Requires an existing Hermes installation with native cron/Kanban and plugin
 CLI/Skill registration. This release executes jobs on **Windows** (Job Object containment)
@@ -37,7 +30,7 @@ Core-free plugin is not automatically compatible with every future runtime; no
 whole-product compatibility or fresh live execution is claimed by routing tests.
 
 ```bash
-hermes plugins install gary3207/Hermes_Plugin_00.Kanban_Job_Manager/source/plugin --ref EXACT_40_CHARACTER_COMMIT_SHA --no-enable --yes-deps
+hermes plugins install gary3207/00.Kanban_Job_Manager/source/plugin --ref EXACT_40_CHARACTER_COMMIT_SHA --no-enable --yes-deps
 hermes plugins enable hermes-kanban-job-manager --no-allow-tool-override
 hermes kanban-jobs status
 ```
@@ -73,9 +66,10 @@ Registration does not pause jobs or alter their next occurrence. Completed
 repeat registration is idempotent; changed board/output/stage metadata is refused
 rather than silently applied. Unregister/re-register explicitly to change it.
 
-실패 카드는 마지막으로 보고된 단계, 한 줄 원인, 다음 조치와 원본 로그 위치를 표시합니다.
-스크립트는 실패 시 stdout의 별도 줄에 `[JOB_CAUSE] 원인`, `[JOB_NEXT] 다음 조치`를
-출력할 수 있습니다. 여러 줄의 진단은 원본 로그에 남기고 카드에 복제하지 않습니다.
+Failed cards show the last reported stage, a one-line cause, the next action,
+and the path to the original log. Scripts can print `[JOB_CAUSE] reason` and
+`[JOB_NEXT] next action` on separate stdout lines. Full diagnostic output stays
+in the log instead of being repeated on the card.
 
 Agent originals instead call the sibling plugin-local `agent_engine.run` directly
 inside that same owned worker, with optional reporting guidance and the existing
@@ -87,12 +81,38 @@ Agent engine. The outer native fire still owns delivery and execution bookkeepin
 native scheduling and the Kanban dispatch hook retain their own runtime needs.
 Injected offline runners retain their original call contract.
 
-Move the current **`[실행 대기]` Scheduled card → Ready** to request a manual fire.
-The existing cron scheduler still supplies automatic fires. Both use the same
-job controller lock and native firing/bookkeeping. Scheduled itself has no timer.
-The normal native dispatcher invokes the hook. `hermes kanban-jobs dispatch
---board default` is a mutating reconciliation/start command, not a status query:
-it may start every registered Ready job on that board.
+## Run from Kanban
+
+Move the current **`[실행 대기]` (Waiting to run)** card from **Scheduled** to
+**Ready**. Scheduled is a waiting column, not a timer. Enabled jobs can still
+start from native cron on their existing schedule.
+
+### Manual only: run without resuming cron
+
+This mode requires an original script job (`no_agent: true`) with local delivery
+for both success and failure. Leave `failure_deliver` unset or set it to `local`.
+It does not cover paused Agent jobs or jobs with remote result delivery.
+
+With the job idle, pause its native schedule and register it on its existing
+board. For an already registered job, repeating registration refreshes the
+Scheduled card in place; do not unregister just to update the label.
+
+```bash
+hermes cron pause JOB_ID
+hermes kanban-jobs register --job JOB_ID --board default
+```
+
+Replace `default` if the job uses a different board. When needed, move the card
+marked **`수동 실행` (Manual run)** to Ready. It starts one run and leaves cron
+paused. After it finishes, use the next waiting card for a new run. Check Kanban
+history and the private run log for the result; this path does not write the
+native cron execution ledger or `cron/output`.
+
+The native dispatcher normally invokes the hook. `hermes kanban-jobs dispatch
+--board default` is not a status command: it can start **every** registered Ready
+job on that board.
+
+### Cancel or disconnect
 
 Running → Blocked or deleting the active card requests cancellation. The owned
 process tree must terminate before one replacement Scheduled card is created.
@@ -129,11 +149,13 @@ schedules. The next normal scheduled occurrence or an explicit manual retry stil
 applies. Native retry/hold parity is not claimed, and this package does not patch
 Hermes Core or add a second scheduler to approximate it.
 
-Native cron still saves/delivers its result and records its execution ledger.
-The card Description contains timing, a bounded redacted native result and log
-location; Result and run Summary are short, nonduplicated handoffs. Full native
-output is kept in the private run directory. A legitimate no-file success stays
-successful. Reported artifacts receive root/current-run/reparse/integrity checks
+For native cron fires (scheduled or ordinary Run Now), Hermes handles result
+delivery and writes its execution ledger. Manual-only runs keep their results
+in Kanban and the private per-run directory. In either mode the card Description
+contains timing, a bounded redacted result and log location; Result and run
+Summary are short, nonduplicated handoffs. When the original engine returns
+output, it is saved as `native-output.md` in the private run directory. A run can
+succeed without producing any files. Reported artifacts receive root/current-run/reparse/integrity checks
 and native attachments under one ownership fence; unreported files are not
 invented or automatically attached. Empty/stale/out-of-root files are refused.
 
@@ -174,7 +196,7 @@ verification-owned homes after processes/telemetry have ended.
 To verify an immutable published Git ref, use:
 
 ```bash
-python source/verify_install.py --home NEW_SHORT_DISPOSABLE_HOME --repository gary3207/Hermes_Plugin_00.Kanban_Job_Manager/source/plugin --ref EXACT_40_CHARACTER_COMMIT_SHA
+python source/verify_install.py --home NEW_SHORT_DISPOSABLE_HOME --repository gary3207/00.Kanban_Job_Manager/source/plugin --ref EXACT_40_CHARACTER_COMMIT_SHA
 ```
 
 The verifier uses native install/enable/validate/doctor and command-scoped
@@ -183,12 +205,12 @@ The remote path is intentionally not executed before publication authorization.
 
 ## Publication allowlist
 
-Publish only `.gitignore`, `.gitattributes`, `README.md`, `VERIFICATION.md`,
+Publish only `.gitignore`, `.gitattributes`, `README.md`, `README.ko.md`, `VERIFICATION.md`,
 `source/plugin/__init__.py`, `source/plugin/job_manager.py`,
 `source/plugin/agent_engine.py`,
 `source/plugin/controller_utils.py`, `source/plugin/plugin.yaml`,
 `source/plugin/skills/kanban-job-manager/SKILL.md`, `source/run_tests.py`,
-`source/test_job_manager.py`, `source/test_controller.py`, `source/fixture.py`,
+`source/test_agent_engine.py`, `source/test_job_manager.py`, `source/test_controller.py`, `source/fixture.py`,
 and `source/verify_install.py`. Never add disposable homes, caches, output,
 local registration snapshots, auth/config, or nested worktrees. Install only
 `source/plugin`, not the workspace or test tree.
